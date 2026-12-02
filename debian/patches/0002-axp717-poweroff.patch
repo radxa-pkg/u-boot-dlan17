@@ -1,0 +1,115 @@
+From be568dc7c853fdc197890ffb4895f0c59112d100 Mon Sep 17 00:00:00 2001
+From: Wang Yongsen <wangyongsen@radxa.com>
+Date: Wed, 2 Dec 2026 13:39:24 +0800
+Subject: [PATCH 2/2] fix(allwinner): a523: power off the AXP717 PMIC
+
+The native PSCI SYSTEM_OFF handler calls an empty platform power-down
+function. Linux stops, but the PMIC remains on, leaving A527 machines
+with non-zero power consumption after poweroff.
+
+Restore the R_I2C0 pins, clock and reset after the OS, then use the
+Mentor I2C driver to set AXP717 SOFT_PWROFF bit 0. Preserve the other
+register bits and report missing PMIC configuration or I2C errors.
+Keep the platform register fields named and leave reset and SCPI
+behavior unchanged.
+
+Signed-off-by: Wang Yongsen <wangyongsen@radxa.com>
+---
+ atf/plat/allwinner/sun55i_a523/platform.mk   |  3 +-
+ atf/plat/allwinner/sun55i_a523/sunxi_power.c | 55 ++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/atf/plat/allwinner/sun55i_a523/platform.mk b/atf/plat/allwinner/sun55i_a523/platform.mk
+index 708f83bf0..3bb53882f 100644
+--- a/atf/plat/allwinner/sun55i_a523/platform.mk
++++ b/atf/plat/allwinner/sun55i_a523/platform.mk
+@@ -18,7 +18,8 @@ STANDALONE_WATCHDOG := 1
+ include plat/allwinner/common/allwinner-common.mk
+ include plat/allwinner/common/allwinner-common-a55.mk
+ 
+-BL31_SOURCES		+=	common/fdt_wrappers.c
++BL31_SOURCES		+=	common/fdt_wrappers.c		\
++				drivers/mentor/i2c/mi2cv.c
+ 
+ # Put NOBITS memory in the first 64K of SRAM A2, overwriting U-Boot's SPL.
+ SEPARATE_NOBITS_REGION	:=	1
+diff --git a/atf/plat/allwinner/sun55i_a523/sunxi_power.c b/atf/plat/allwinner/sun55i_a523/sunxi_power.c
+index 88bd8c94d..5202066a5 100644
+--- a/atf/plat/allwinner/sun55i_a523/sunxi_power.c
++++ b/atf/plat/allwinner/sun55i_a523/sunxi_power.c
+@@ -8,6 +8,9 @@
+ 
+ #include <common/debug.h>
+ #include <common/fdt_wrappers.h>
++#include <drivers/delay_timer.h>
++#include <drivers/mentor/mi2cv.h>
++#include <lib/mmio.h>
+ #include <libfdt.h>
+ #include <platform_def.h>
+ 
+@@ -15,6 +18,23 @@
+ #include <sunxi_cpucfg.h>
+ #include <sunxi_private.h>
+ 
++#define AXP717_SOFT_PWROFF	0x27
++#define AXP717_SOFT_PWROFF_EN	BIT(0)
++
++#define R_PIO_PL_CFG0_REG		(SUNXI_R_PIO_BASE + 0x00)
++#define R_PIO_PL_DRV0_REG		(SUNXI_R_PIO_BASE + 0x14)
++#define R_PIO_PL_PULL0_REG	(SUNXI_R_PIO_BASE + 0x24)
++#define PL01_CFG_MASK		0xffU
++#define PL01_CFG_R_TWI0		0x22U
++#define PL01_DRV_MASK		0xffU
++#define PL01_DRV_LEVEL2		0x22U
++#define PL01_PULL_MASK		0x0fU
++#define PL01_PULL_UP		0x05U
++
++#define R_TWI_BGR_REG		(SUNXI_R_PRCM_BASE + 0x19c)
++#define R_TWI0_CLK_GATE		BIT(0)
++#define R_TWI0_RESET		BIT(16)
++
+ static uint8_t pmic_addr;
+ 
+ int sunxi_pmic_setup(uint16_t socid, const void *fdt)
+@@ -60,6 +80,41 @@ int sunxi_pmic_setup(uint16_t socid, const void *fdt)
+ 
+ void sunxi_power_down(void)
+ {
++	uint8_t reg = AXP717_SOFT_PWROFF, val;
++	int ret;
++
++	if (pmic_addr == 0) {
++		ERROR("PMIC: cannot power off; no supported PMIC configured\n");
++		return;
++	}
++
++	/* Restore PL0/PL1 after the OS; A523 uses the new PIO layout. */
++	mmio_clrsetbits_32(R_PIO_PL_CFG0_REG, PL01_CFG_MASK, PL01_CFG_R_TWI0);
++	mmio_clrsetbits_32(R_PIO_PL_DRV0_REG, PL01_DRV_MASK, PL01_DRV_LEVEL2);
++	mmio_clrsetbits_32(R_PIO_PL_PULL0_REG, PL01_PULL_MASK, PL01_PULL_UP);
++
++	/* R_TWI0 is clocked from DCXO24M; gate and reset are shared. */
++	mmio_setbits_32(R_TWI_BGR_REG, R_TWI0_CLK_GATE);
++	mmio_clrbits_32(R_TWI_BGR_REG, R_TWI0_RESET);
++	udelay(10);
++	mmio_setbits_32(R_TWI_BGR_REG, R_TWI0_RESET);
++	i2c_init((void *)SUNXI_R_I2C_BASE);
++
++	ret = i2c_write(pmic_addr, 0, 0, &reg, 1);
++	if (ret == 0) {
++		ret = i2c_read(pmic_addr, 0, 0, &val, 1);
++	}
++	if (ret != 0) {
++		ERROR("PMIC: cannot read power-off control: %d\n", ret);
++		return;
++	}
++
++	NOTICE("PMIC: AXP717 requesting power off\n");
++	val |= AXP717_SOFT_PWROFF_EN;
++	ret = i2c_write(pmic_addr, AXP717_SOFT_PWROFF, 1, &val, 1);
++	if (ret != 0) {
++		ERROR("PMIC: power-off write failed: %d\n", ret);
++	}
+ }
+ 
+ void sunxi_cpu_power_off_self(void)
