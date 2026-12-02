@@ -1,0 +1,96 @@
+From 0da2c93eded20d2d8757c249720f8f70cad4a9d6 Mon Sep 17 00:00:00 2001
+From: Wang Yongsen <wangyongsen@radxa.com>
+Date: Wed, 2 Dec 2026 11:31:09 +0800
+Subject: [PATCH 1/2] feat(allwinner): a523: detect AXP717 on R_I2C0
+
+The A523 platform does not identify its PMIC, so native power-off has
+no device address available for sending a shutdown command.
+
+Find an enabled AXP717 in the U-Boot device tree and read its I2C
+address. Accept only the supported R_I2C0 controller on PL0/PL1,
+reject invalid addresses, and report missing or unsupported
+configurations. This avoids hardcoding a board name or PMIC address.
+
+Signed-off-by: Wang Yongsen <wangyongsen@radxa.com>
+---
+ atf/plat/allwinner/sun55i_a523/platform.mk   |  2 ++
+ atf/plat/allwinner/sun55i_a523/sunxi_power.c | 45 ++++++++++++++++++++++--
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/atf/plat/allwinner/sun55i_a523/platform.mk b/atf/plat/allwinner/sun55i_a523/platform.mk
+index b6ee15b98..708f83bf0 100644
+--- a/atf/plat/allwinner/sun55i_a523/platform.mk
++++ b/atf/plat/allwinner/sun55i_a523/platform.mk
+@@ -18,5 +18,7 @@ STANDALONE_WATCHDOG := 1
+ include plat/allwinner/common/allwinner-common.mk
+ include plat/allwinner/common/allwinner-common-a55.mk
+ 
++BL31_SOURCES		+=	common/fdt_wrappers.c
++
+ # Put NOBITS memory in the first 64K of SRAM A2, overwriting U-Boot's SPL.
+ SEPARATE_NOBITS_REGION	:=	1
+diff --git a/atf/plat/allwinner/sun55i_a523/sunxi_power.c b/atf/plat/allwinner/sun55i_a523/sunxi_power.c
+index 4451652b0..88bd8c94d 100644
+--- a/atf/plat/allwinner/sun55i_a523/sunxi_power.c
++++ b/atf/plat/allwinner/sun55i_a523/sunxi_power.c
+@@ -4,17 +4,58 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ 
++#include <errno.h>
++
++#include <common/debug.h>
++#include <common/fdt_wrappers.h>
++#include <libfdt.h>
+ #include <platform_def.h>
+ 
+ #include <sunxi_mmap.h>
+ #include <sunxi_cpucfg.h>
+ #include <sunxi_private.h>
+ 
++static uint8_t pmic_addr;
++
+ int sunxi_pmic_setup(uint16_t socid, const void *fdt)
+ {
+-	/* Currently known hardware has no PMIC */
++	uintptr_t base;
++	uint32_t addr;
++	int node, parent;
++
++	pmic_addr = 0;
++	if (fdt == NULL) {
++		WARN("PMIC: no device tree; native power-off unavailable\n");
++		return -ENODEV;
++	}
++
++	fdt_for_each_compatible_node(fdt, node, "x-powers,axp717") {
++		parent = fdt_parent_offset(fdt, node);
++		if (parent < 0 || !fdt_node_is_enabled(fdt, node) ||
++		    !fdt_node_is_enabled(fdt, parent)) {
++			continue;
++		}
++
++		/* Only R_I2C0 on PL0/PL1 is supported by this platform. */
++		if (fdt_node_check_compatible(fdt, parent,
++					    "allwinner,sun55i-a523-i2c") != 0 ||
++		    fdt_get_reg_props_by_index(fdt, parent, 0, &base, NULL) ||
++		    base != SUNXI_R_I2C_BASE) {
++			continue;
++		}
++
++		if (fdt_read_uint32(fdt, node, "reg", &addr) ||
++		    addr == 0 || addr > 0x7f) {
++			ERROR("PMIC: missing or invalid AXP717 I2C address\n");
++			return -EINVAL;
++		}
++
++		pmic_addr = addr;
++		return 0;
++	}
+ 
+-	return 0;
++	INFO("PMIC: no enabled AXP717 on supported R_I2C0\n");
++	return -ENODEV;
+ }
+ 
+ void sunxi_power_down(void)
