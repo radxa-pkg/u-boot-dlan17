@@ -25,8 +25,8 @@ clean_atf:
 # OpenSource BL31
 #
 
-atf/build/%/debug/bl31.bin:
-	$(MAKE) -j$(shell nproc) -C atf CROSS_COMPILE=$(CROSS_COMPILE) PLAT=$* DEBUG=1
+atf/build/%/release/bl31.bin:
+	$(MAKE) -j$(shell nproc) -C atf CROSS_COMPILE=$(CROSS_COMPILE) PLAT=$* DEBUG=0
 
 src/boot_package-%.fex: awbin/%/boot_package.cfg
 	cat awbin/$*/header-info.bin src/u-boot-sunxi-with-spl.bin > src/u-boot-sunxi-with-spl-with-head.bin
@@ -57,8 +57,8 @@ radxa-cubie-a5e_defconfig: clean_config
 	$(UMAKE) radxa-cubie-a5e_defconfig
 
 .PHONY: radxa-cubie-a5e_build
-radxa-cubie-a5e_build: radxa-cubie-a5e_defconfig atf/build/sun55i_a523/debug/bl31.bin
-	$(UMAKE) BL31=../atf/build/sun55i_a523/debug/bl31.bin
+radxa-cubie-a5e_build: radxa-cubie-a5e_defconfig atf/build/sun55i_a523/release/bl31.bin
+	$(UMAKE) BL31=../atf/build/sun55i_a523/release/bl31.bin
 
 .PHONY: radxa-cubie-a5e
 radxa-cubie-a5e: radxa-cubie-a5e_build
