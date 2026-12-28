@@ -1,3 +1,14 @@
+u-boot-dlan17 (2026.04-7) unstable; urgency=medium
+
+  [ Wang Yongsen ]
+  * feat(allwinner): a523: support native PSCI CPU powerdown
+  * fix(allwinner): a523: allow the boot CPU to power off
+  * build: sunxi: use release BL31 for A527
+  * feat(allwinner): a523: detect AXP717 on R_I2C0
+  * fix(allwinner): a523: power off the AXP717 PMIC
+
+ -- "Radxa Computer (Shenzhen) Co., Ltd." <dev@radxa.com>  Mon, 28 Dec 2026 09:21:50 +0000
+
 u-boot-dlan17 (2026.04-6) unstable; urgency=medium
 
   [ github-actions[bot] ]
